@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ErgoVision - Detector de Postura Ergonómica</title>
+  <!-- Librerías oficiales de MediaPipe Pose -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; text-align: center; }
+    .container { max-width: 850px; margin: 0 auto; background: #1e293b; padding: 25px; border-radius: 14px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); }
+    h1 { color: #38bdf8; margin: 0 0 8px 0; font-size: 1.7rem; }
+    .ods-tag { display: inline-block; background: #065f46; color: #a7f3d0; padding: 5px 14px; border-radius: 20px; font-size: 0.85rem; font-weight: 600; margin-bottom: 20px; }
+    .video-box { position: relative; width: 100%; max-width: 640px; margin: 0 auto; border-radius: 12px; overflow: hidden; border: 4px solid #334155; transition: border-color 0.3s; }
+    .video-box.buena { border-color: #22c55e; }
+    .video-box.mala { border-color: #ef4444; }
+    video { display: none; }
+    canvas { width: 100%; height: auto; display: block; transform: scaleX(-1); }
+    .panel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-top: 20px; }
+    .card { background: #0f172a; padding: 15px; border-radius: 10px; border: 1px solid #334155; }
+    .card h3 { margin: 0 0 5px 0; font-size: 0.85rem; color: #94a3b8; text-transform: uppercase; }
+    .card p { margin: 0; font-size: 1.3rem; font-weight: bold; }
+    .estado-ok { color: #4ade80; }
+    .estado-alerta { color: #f87171; }
+    #mensaje-guia { margin-top: 15px; padding: 12px; border-radius: 8px; font-weight: 600; background: #334155; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <h1>ErgoVision: Detector de Postura Ergonómica</h1>
+  <span class="ods-tag">ODS 3: Salud y Bienestar (Prevención Musculoesquelética)</span>
+
+  <div class="video-box" id="marco-video">
+    <video id="input_video"></video>
+    <canvas id="output_canvas" width="640" height="480"></canvas>
+  </div>
+
+  <div id="mensaje-guia">Cargando modelo de Visión Computacional... Permite el acceso a tu cámara.</div>
+
+  <div class="panel">
+    <div class="card">
+      <h3>Estado Postural</h3>
+      <p id="estado-texto" class="estado-ok">Analizando...</p>
+    </div>
+    <div class="card">
+      <h3>Inclinación Hombros</h3>
+      <p id="valor-hombros">0°</p>
+    </div>
+    <div class="card">
+      <h3>Distancia Cuello-Hombros</h3>
+      <p id="valor-cuello">0.00</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  const videoElement = document.getElementById('input_video');
+  const canvasElement = document.getElementById('output_canvas');
+  const canvasCtx = canvasElement.getContext('2d');
+  const marcoVideo = document.getElementById('marco-video');
+  const estadoTexto = document.getElementById('estado-texto');
+  const valorHombros = document.getElementById('valor-hombros');
+  const valorCuello = document.getElementById('valor-cuello');
+  const mensajeGuia = document.getElementById('mensaje-guia');
+
+  function onResults(results) {
+    canvasCtx.save();
+    canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+    canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+    if (results.poseLandmarks) {
+      // Dibujar puntos y conexiones del torso superior
+      drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#38bdf8', lineWidth: 2 });
+      drawLandmarks(canvasCtx, results.poseLandmarks, { color: '#f43f5e', lineWidth: 1, radius: 4 });
+
+      // Puntos clave: 0 = Nariz, 11 = Hombro Izquierdo, 12 = Hombro Derecho
+      const nariz = results.poseLandmarks[0];
+      const hombroIzq = results.poseLandmarks[11];
+      const hombroDer = results.poseLandmarks[12];
+
+      // 1. Calcular desnivel entre hombros (en grados)
+      const dy = (hombroIzq.y - hombroDer.y) * canvasElement.height;
+      const dx = (hombroIzq.x - hombroDer.x) * canvasElement.width;
+      const anguloHombros = Math.abs(Math.atan2(dy, dx) * (180 / Math.PI));
+
+      // 2. Calcular caída del cuello/cabeza respecto a la línea media de los hombros
+      const centroHombrosY = (hombroIzq.y + hombroDer.y) / 2;
+      const anchoHombros = Math.abs(hombroIzq.x - hombroDer.x);
+      const alturaCuelloRelativa = (centroHombrosY - nariz.y) / (anchoHombros || 0.1);
+
+      valorHombros.innerText = `${anguloHombros.toFixed(1)}°`;
+      valorCuello.innerText = alturaCuelloRelativa.toFixed(2);
+
+      // Umbrales ergonómicos (si los hombros se inclinan > 8° o el cuello se encorva < 0.52)
+      const hombrosTorcidos = anguloHombros > 8.0;
+      const cuelloEncorvado = alturaCuelloRelativa < 0.52;
+
+      if (hombrosTorcidos || cuelloEncorvado) {
+        marcoVideo.className = 'video-box mala';
+        estadoTexto.innerText = 'MALA POSTURA';
+        estadoTexto.className = 'estado-alerta';
+        mensajeGuia.style.background = '#7f1d1d';
+        mensajeGuia.innerText = hombrosTorcidos 
+          ? '⚠️ Alerta: Tus hombros están desnivelados. Endereza tu espalda.' 
+          : '⚠️ Alerta: Estás encorvando el cuello hacia adelante. Aleja un poco la cabeza.';
+      } else {
+        marcoVideo.className = 'video-box buena';
+        estadoTexto.innerText = 'POSTURA ÓPTIMA';
+        estadoTexto.className = 'estado-ok';
+        mensajeGuia.style.background = '#064e3b';
+        mensajeGuia.innerText = '✅ Excelente alineación ergonómica. Mantén esa postura.';
+      }
+    }
+    canvasCtx.restore();
+  }
+
+  const pose = new Pose({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+  });
+
+  pose.setOptions({
+    modelComplexity: 1,
+    smoothLandmarks: true,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  });
+
+  pose.onResults(onResults);
+
+  const camera = new Camera(videoElement, {
+    onFrame: async () => {
+      await pose.send({ image: videoElement });
+    },
+    width: 640,
+    height: 480
+  });
+  camera.start();
+</script>
+
+</body>
+</html>
